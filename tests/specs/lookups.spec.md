@@ -20,6 +20,7 @@ its file and the top-level name it is in.
 
 ```x
 (import x/core/doors tok-read-str)
+(import x/sys/file)
 (do (def lookup?
       (fn (self x)
         (match

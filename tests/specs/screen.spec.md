@@ -370,6 +370,15 @@ reads each cell's as its parameters.
 ---
     ("0;31;42" "0;91;102" "0;38;5;196;48;5;21" "0;38;2;1;2;3;48;2;250;0;9" "0;38;5;99;48;2;250;0;9" "0;38;2;10;20;30;48;2;250;0;9" "0;38;2;10;20;30;48;2;7;8;9" "0;48;2;7;8;9" "0")
 
+### a style's attribute bits, foreground and background, each a word a 4-byte word holds
+
+```x
+(do (def h (spec-screen vt-feed-pure! "^[1;7;31;48;2;1;2;3mA^[38;5;200mB"))
+    (write (List map (fn (_ a) (list (vt-style-flags h a) (vt-style-fg h a) (vt-style-bg h a))) (spec-attrs h 0 2))))
+```
+---
+    ((33 16777217 50397699) (33 33554632 50397699))
+
 ### an underscore's colour is passed over, and so is a colour that names none
 
 ```x

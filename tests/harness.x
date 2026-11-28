@@ -10,7 +10,7 @@
 ; bundle.xon declares, the bundle's lib/ on the import path, then this file.
 (import vt/vt vt-make vt-make-history vt-feed! vt-render! vt-out vt-cursor vt-size vt-origin! vt-touch!
   vt-carry vt-row vt-row-length vt-attrs vt-history vt-now! vt-history-time vt-history-row vt-history-attrs
-  vt-history-same? vt-view vt-line vt-line-length vt-line-cell vt-line-attr vt-style-word vt-alternate
+  vt-history-same? vt-view vt-line vt-line-length vt-line-cell vt-line-attr vt-style-flags vt-style-fg vt-style-bg vt-alternate
   vt-line-marks vt-line-wrapped? vt-line-into! vt-marks-same?
   vt-feed-pure! vt-render-pure! vt-feed-compiled! vt-render-compiled! vt-adopt!
   vt-compiled? vt-style vt-cursor-shown? vt-cursor-keys? vt-bracketed?)

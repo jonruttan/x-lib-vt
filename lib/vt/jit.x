@@ -81,7 +81,7 @@
       (match
         ; whether the cursor's style has a background, and the word of a
         ; line emptied in it
-        ((eq? e 'BG?) (self '(not (= (>> (%mem-ref-at STY ATTR) 34) 0))))
+        ((eq? e 'BG?) (self '(not (= (%mem-ref-at STY (+ (* ATTR 3) 2)) 0))))
         ((eq? e 'EMPTIED) (self '(if BG? (* COLS 32768) 0)))
         (#t ((fn (_ w) (if (null? w) e (list '%mem-ref-at 'a (rest w)))) (%vj-word e))))
       (if (not (pair? e)) e

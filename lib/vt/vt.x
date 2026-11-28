@@ -12,12 +12,12 @@
 ; is marked in the dirty buffer, and a render writes those rows alone, as
 ; a terminal redraws them.
 ;
-; A style is a word: the attribute bits (1 bold, 2 dim, 4 italics, 8
+; A style is three words: the attribute bits (1 bold, 2 dim, 4 italics, 8
 ; underscore, 16 blink, 32 reverse, 64 hidden, 128 strikethrough), the
-; foreground colour from bit 8 and the background from bit 34.  A colour
-; is 26 bits: its form from bit 24 (0 the default, 1 one of the 16 named
-; by 30-37 and 90-97, 2 one of 256, 3 RGB) and its value.  Style 1 is the
-; default.  Each style's SGR, written as it is first used, is what a
+; foreground colour and the background.  A colour is 26 bits, which a
+; 4-byte word holds: its form from bit 24 (0 the default, 1 one of the 16
+; named by 30-37 and 90-97, 2 one of 256, 3 RGB) and its value.  Style 1
+; is the default.  Each style's SGR, written as it is first used, is what a
 ; render puts before a run of its cells.  A table that fills is swept: a
 ; style no cell, cursor or saved cursor has is given up.
 ;
@@ -112,9 +112,10 @@
 (def %NOW 728) (def %HT 736)
 (def %WORDS 93)
 
-; The styles a screen keeps, and the bytes a style's SGR slot holds: its
-; length, then the SGR.
-(def %STYLES 256) (def %SLOT 64)
+; The styles a screen keeps, the bytes a style's SGR slot holds (its
+; length, then the SGR), and the bytes of its entry in the table: a slot
+; for each of its three words.
+(def %STYLES 256) (def %SLOT 64) (def %ENTRY 24)
 
 ; The modes' bits: the cursor hidden (?25l), cursor keys sent as SS3
 ; (?1h), pastes bracketed (?2004h), and the mouse's reports (?1000h,
@@ -169,7 +170,7 @@
     (def dirty (%buffer rows 1))
     (def stop (%stops))
     (def out (str-make (+ 64 (* rows (+ 16 (* cols (+ 24 %SLOT)))))))
-    (def styles (%buffer (* 8 %STYLES) 0))
+    (def styles (%buffer (* %ENTRY %STYLES) 0))
     (def sgrs (%buffer (* %SLOT %STYLES) 0))
     (def one (%buffer 1 1))
     (def saved-cells (%buffer (* rows cols) 32))
@@ -203,7 +204,7 @@
     (%w! s %MARKS (ptr->int (str->ptr marks)))
     (%w! s %STY (ptr->int (str->ptr styles))) (%w! s %SGRB (ptr->int (str->ptr sgrs)))
     (%w! s %NSTY 2)
-    (%style-bytes! (+ (%w s %SGRB) %SLOT) 0)
+    (%style-bytes! (+ (%w s %SGRB) %SLOT) 0 0 0)
     (%w! s %ATTR 1) (%w! s %NUM -1) (%w! s %BOTTOM (- rows 1))
     (pair (list words cells attrs dirty stop out one saved-cells saved-attrs ext saved-ext marks
             map saved-map scratch history-cells history-attrs history-ext styles sgrs
@@ -353,7 +354,7 @@
     (%lw! s r (%line-word (%max (& x %USED) b) (%grown (& (>> x 15) %USED) b (%w s %COLS)) (& x %WRAP)))))
 (def %wrapped! (fn (_ s r) (%lw! s r (+ (& (%lw s r) %UNWRAP) %WRAP))))
 ; Whether the cursor's style has a background, which an erase leaves.
-(def %bg? (fn (_ s) (not (= 0 (>> (%style s (%w s %ATTR)) 34)))))
+(def %bg? (fn (_ s) (not (= 0 (%style s (%w s %ATTR) 2)))))
 ; An emptied line's word, in a background BG or none.
 (def %emptied (fn (_ s bg) (if bg (* (%w s %COLS) %SIZE) 0)))
 ; Line R unwrapped: a row of the screen, or for -1 the history's newest.
@@ -530,41 +531,44 @@
 (def %sgr!
   (fn (_ s)
     (def n (%min (%w s %NP) 16))
-    (%w! s %ATTR (%intern! s (if (= n 0) 0 (%sgr-apply s (%style s (%w s %ATTR)) 0 n))))))
-(def %style (fn (_ s i) (ptr-ref-word (%addr s %STY) (* 8 i))))
+    (def a (%w s %ATTR))
+    (%w! s %ATTR
+      (if (= n 0) (%intern! s 0 0 0)
+        (%sgr-apply s (%style s a 0) (%style s a 1) (%style s a 2) 0 n)))))
+; Word K of style I: 0 its attribute bits, 1 its foreground, 2 its
+; background.
+(def %style (fn (_ s i k) (ptr-ref-word (%addr s %STY) (+ (* %ENTRY i) (* 8 k)))))
 
 ; The attribute bits SGR 1 to 9 set, by their parameter; 6 sets none.
 (def %flag (fn (_ p) (List ref (- p 1) (lit (1 2 4 8 16 0 32 64 128)))))
-(def %clear (fn (_ key bits) (- key (& key bits))))
-(def %FG (<< 67108863 8)) (def %BG (<< 67108863 34))
-(def %fg (fn (_ key c) (| (%clear key %FG) (<< c 8))))
-(def %bg (fn (_ key c) (| (%clear key %BG) (<< c 34))))
+(def %clear (fn (_ f bits) (- f (& f bits))))
 
-; KEY with parameters I to N-1 applied.
+; The style of attribute bits F, foreground G and background B, with
+; parameters I to N-1 applied: its number in the table.
 (def %sgr-apply
-  (fn (self s key i n)
+  (fn (self s f g b i n)
     (if (< i n)
       ((fn (_ p)
          (match
-           ((= p 0) (self s 0 (+ i 1) n))
+           ((= p 0) (self s 0 0 0 (+ i 1) n))
            ((if (= p 4) (%colon? s (+ i 1)) #f)
-             (self s (if (= (%p s (+ i 1)) 0) (%clear key 8) (| key 8)) (%past-colons s (+ i 1)) n))
-           ((if (< 0 p) (< p 10) #f) (self s (| key (%flag p)) (+ i 1) n))
-           ((= p 21) (self s (| key 8) (+ i 1) n))
-           ((= p 22) (self s (%clear key 3) (+ i 1) n))
-           ((if (< 22 p) (< p 30) #f) (self s (%clear key (%flag (- p 20))) (+ i 1) n))
-           ((if (< 29 p) (< p 38) #f) (self s (%fg key (+ 16777216 (- p 30))) (+ i 1) n))
-           ((if (< 89 p) (< p 98) #f) (self s (%fg key (+ 16777216 (- p 82))) (+ i 1) n))
-           ((if (< 39 p) (< p 48) #f) (self s (%bg key (+ 16777216 (- p 40))) (+ i 1) n))
-           ((if (< 99 p) (< p 108) #f) (self s (%bg key (+ 16777216 (- p 92))) (+ i 1) n))
-           ((= p 39) (self s (%fg key 0) (+ i 1) n))
-           ((= p 49) (self s (%bg key 0) (+ i 1) n))
-           ((= p 38) (%colour s key i n self %fg))
-           ((= p 48) (%colour s key i n self %bg))
-           ((= p 58) (%colour s key i n self (fn (_ k c) k)))
-           (#t (self s key (+ i 1) n))))
+             (self s (if (= (%p s (+ i 1)) 0) (%clear f 8) (| f 8)) g b (%past-colons s (+ i 1)) n))
+           ((if (< 0 p) (< p 10) #f) (self s (| f (%flag p)) g b (+ i 1) n))
+           ((= p 21) (self s (| f 8) g b (+ i 1) n))
+           ((= p 22) (self s (%clear f 3) g b (+ i 1) n))
+           ((if (< 22 p) (< p 30) #f) (self s (%clear f (%flag (- p 20))) g b (+ i 1) n))
+           ((if (< 29 p) (< p 38) #f) (self s f (+ 16777216 (- p 30)) b (+ i 1) n))
+           ((if (< 89 p) (< p 98) #f) (self s f (+ 16777216 (- p 82)) b (+ i 1) n))
+           ((if (< 39 p) (< p 48) #f) (self s f g (+ 16777216 (- p 40)) (+ i 1) n))
+           ((if (< 99 p) (< p 108) #f) (self s f g (+ 16777216 (- p 92)) (+ i 1) n))
+           ((= p 39) (self s f 0 b (+ i 1) n))
+           ((= p 49) (self s f g 0 (+ i 1) n))
+           ((= p 38) (%colour s i n (fn (_ c j) (self s f (if (< c 0) g c) b j n))))
+           ((= p 48) (%colour s i n (fn (_ c j) (self s f g (if (< c 0) b c) j n))))
+           ((= p 58) (%colour s i n (fn (_ c j) (self s f g b j n))))
+           (#t (self s f g b (+ i 1) n))))
        (%p s i))
-      key)))
+      (%intern! s f g b))))
 
 ; Whether parameter I followed a colon; the first parameter from I on that
 ; did not.
@@ -572,46 +576,60 @@
 (def %past-colons (fn (self s i) (if (%colon? s i) (self s (+ i 1)) i)))
 
 ; A colour named from parameter I, 38, 48 or 58: 5;N or 2;R;G;B, or with
-; colons 5:N, 2:R:G:B or 2::R:G:B; SET puts it in KEY, and APPLY goes on
-; after it.  One that names none is passed over.
+; colons 5:N, 2:R:G:B or 2::R:G:B.  K is given the colour, -1 for one that
+; names none, and the first parameter after it.
 (def %colour
-  (fn (_ s key i n apply set)
+  (fn (_ s i n k)
     (def j (+ i 1))
     (def colons (- (%past-colons s j) j))
     (def form (%p s j))
     (def rgb (fn (_ at) (+ 50331648 (| (<< (& (%p s at) 255) 16) (| (<< (& (%p s (+ at 1)) 255) 8) (& (%p s (+ at 2)) 255))))))
     (match
       ((< 0 colons)
-        (apply s (match
-                   ((if (= form 5) (< 1 colons) #f) (set key (+ 33554432 (& (%p s (+ j 1)) 255))))
-                   ((if (= form 2) (< 4 colons) #f) (set key (rgb (+ j 2))))
-                   ((if (= form 2) (= colons 4) #f) (set key (rgb (+ j 1))))
-                   (#t key))
-          (+ j colons) n))
-      ((if (= form 5) (< (+ j 1) n) #f) (apply s (set key (+ 33554432 (& (%p s (+ j 1)) 255))) (+ j 2) n))
-      ((if (= form 2) (< (+ j 3) n) #f) (apply s (set key (rgb (+ j 1))) (+ j 4) n))
-      (#t (apply s key (+ j 1) n)))))
+        (k (match
+             ((if (= form 5) (< 1 colons) #f) (+ 33554432 (& (%p s (+ j 1)) 255)))
+             ((if (= form 2) (< 4 colons) #f) (rgb (+ j 2)))
+             ((if (= form 2) (= colons 4) #f) (rgb (+ j 1)))
+             (#t -1))
+          (+ j colons)))
+      ((if (= form 5) (< (+ j 1) n) #f) (k (+ 33554432 (& (%p s (+ j 1)) 255)) (+ j 2)))
+      ((if (= form 2) (< (+ j 3) n) #f) (k (rgb (+ j 1)) (+ j 4)))
+      (#t (k -1 (+ j 1))))))
 
-; KEY's number in the table: the entry that holds it, else a new one, else
-; one given up by a sweep; style 1 when every entry is in use.
+; The number in the table of the style F, G, B: the entry that holds it,
+; else a new one, else one given up by a sweep; style 1 when every entry
+; is in use.
 (def %intern!
-  (fn (_ s key)
-    (def found (%find-style s key))
+  (fn (_ s f g b)
+    (def found (%find-style s f g b))
     (if (< 0 found) found
-      ((fn (_ at) (if (< 0 at) (%put-style! s at key) 1))
+      ((fn (_ at) (if (< 0 at) (%put-style! s at f g b) 1))
        (if (< (%w s %NSTY) %STYLES)
          ((fn (_ at) (%w! s %NSTY (+ at 1)) at) (%w s %NSTY))
-         ((fn (_ at) (if (< 0 at) at (do (%sweep! s) (%find-style s -1)))) (%find-style s -1)))))))
+         ((fn (_ at) (if (< 0 at) at (do (%sweep! s) (%find-style s -1 -1 -1)))) (%find-style s -1 -1 -1)))))))
 (def %find-style
-  (fn (_ s key)
+  (fn (_ s f g b)
     (def table (%addr s %STY))
     (def n (%w s %NSTY))
-    ((fn (self i) (if (< i n) (if (= (ptr-ref-word table (* 8 i)) key) i (self (+ i 1))) 0)) 1)))
+    ((fn (self i)
+       (if (< i n)
+         ((fn (_ at)
+            (if (if (= (ptr-ref-word table at) f)
+                  (if (= (ptr-ref-word table (+ at 8)) g) (= (ptr-ref-word table (+ at 16)) b) #f) #f)
+              i (self (+ i 1))))
+          (* %ENTRY i))
+         0))
+     1)))
 (def %put-style!
-  (fn (_ s at key)
-    (ptr-set-word! (%addr s %STY) (* 8 at) key)
-    (%style-bytes! (+ (%w s %SGRB) (* %SLOT at)) key)
+  (fn (_ s at f g b)
+    (%style! s at f g b)
+    (%style-bytes! (+ (%w s %SGRB) (* %SLOT at)) f g b)
     at))
+(def %style!
+  (fn (_ s i f g b)
+    (def table (%addr s %STY))
+    (def at (* %ENTRY i))
+    (ptr-set-word! table at f) (ptr-set-word! table (+ at 8) g) (ptr-set-word! table (+ at 16) b)))
 
 ; Every style from 2 that no cell of the screen, its saved screen or its
 ; history has, nor the cursor or the cursor ?1049 saved, given up.
@@ -625,21 +643,22 @@
             (if (not (= 0 (ptr-call %c-memchr (%addr s %AP) i n))) #t
               (if (not (= 0 (ptr-call %c-memchr (%addr s %SAP) i n))) #t
                 (not (= 0 (ptr-call %c-memchr (%addr s %HA) i (* (%w s %HLIM) (%w s %COLS)))))))))))
-    ((fn (self i) (when (< i %STYLES) (do (unless (used? i) (ptr-set-word! (%addr s %STY) (* 8 i) -1)) (self (+ i 1))))) 2)))
+    ((fn (self i) (when (< i %STYLES) (do (unless (used? i) (%style! s i -1 -1 -1)) (self (+ i 1))))) 2)))
 
-; KEY's SGR written to the slot at address AT: its length, then ESC [ 0,
-; each attribute's parameter, the foreground's and the background's, m.
+; The SGR of the style F, G, B written to the slot at address AT: its
+; length, then ESC [ 0, each attribute's parameter, the foreground's and
+; the background's, m.
 (def %style-bytes!
-  (fn (_ at key)
+  (fn (_ at f g b)
     (def flags (fn (self at bits ps)
                  (if (null? ps) at
                    (self (if (= 0 (& bits (first (first ps)))) at (%b! (%b! at 59) (rest (first ps))))
                          bits (rest ps)))))
     (def end
-      (%b! (%colour-bytes! (%colour-bytes! (flags (%b! (%b! (%b! (+ at 1) 27) 91) 48) key
+      (%b! (%colour-bytes! (%colour-bytes! (flags (%b! (%b! (%b! (+ at 1) 27) 91) 48) f
                                               (lit ((1 . 49) (2 . 50) (4 . 51) (8 . 52) (16 . 53) (32 . 55) (64 . 56) (128 . 57))))
-                             (& (>> key 8) 67108863) 3 9 38)
-             (& (>> key 34) 67108863) 4 10 48)
+                             g 3 9 38)
+             b 4 10 48)
            109))
     (ptr-set! (int->ptr at) 0 (- end (+ at 1)) 1)))
 ; Colour C's parameters, ;3N ;9N ;38;5;N or ;38;2;R;G;B for a foreground
@@ -1105,7 +1124,7 @@
 ; S's styles, and their SGRs, T's: the cells T takes from S keep theirs.
 (def %carry-styles!
   (fn (_ s t)
-    (ptr-call %c-memcpy (%addr t %STY) (%addr s %STY) (* 8 %STYLES))
+    (ptr-call %c-memcpy (%addr t %STY) (%addr s %STY) (* %ENTRY %STYLES))
     (ptr-call %c-memcpy (%addr t %SGRB) (%addr s %SGRB) (* %SLOT %STYLES))
     (%w! t %NSTY (%w s %NSTY))))
 ; One screen's rows of S, by its map at MAP, copied to T's in order, with
@@ -1277,9 +1296,13 @@
     (ptr-ref (int->ptr (if (< line count) (+ (%w s %HA) (* cols (%history-slot s line)))
                          (+ (%w s %AP) (* cols (%row s (- line count))))))
       c 1)))
-; Style I's word: its attribute bits, foreground from bit 8 and background
-; from bit 34.
-(def vt-style-word (fn (_ h i) (%style (rest h) i)))
+; Style I's attribute bits (1 bold, 2 dim, 4 italics, 8 underscore, 16
+; blink, 32 reverse, 64 hidden, 128 strikethrough), its foreground and its
+; background: a colour's form from bit 24 (0 the default, 1 one of the 16
+; named, 2 one of 256, 3 RGB) and its value.
+(def vt-style-flags (fn (_ h i) (%style (rest h) i 0)))
+(def vt-style-fg (fn (_ h i) (%style (rest h) i 1)))
+(def vt-style-bg (fn (_ h i) (%style (rest h) i 2)))
 
 ; Line LINE's word, the history's or the screen's.
 (def %mark-word
@@ -1388,7 +1411,8 @@
 
 (provide vt/vt vt-make vt-make-history vt-feed! vt-render! vt-out vt-cursor vt-size vt-origin!
   vt-touch! vt-carry vt-row vt-row-length vt-attrs vt-history vt-now! vt-history-time vt-history-row vt-history-attrs
-  vt-history-same? vt-view vt-line vt-line-length vt-line-cell vt-line-attr vt-style-word vt-alternate
+  vt-history-same? vt-view vt-line vt-line-length vt-line-cell vt-line-attr
+  vt-style-flags vt-style-fg vt-style-bg vt-alternate
   vt-line-marks vt-line-wrapped? vt-line-into! vt-marks-same?
   vt-feed-pure! vt-render-pure! vt-feed-compiled! vt-render-compiled! vt-adopt!
   vt-compiled? vt-style vt-cursor-shown? vt-cursor-keys? vt-bracketed?)
